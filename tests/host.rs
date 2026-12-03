@@ -192,6 +192,31 @@ async fn sdk_10_a_plugin_that_died_while_idle_is_respawned() {
     assert_ne!(read_pid(&s.work.join("self.pid")), pid, "a new process");
 }
 
+#[tokio::test]
+async fn an_abandoned_call_restarts_the_plugin() {
+    let on_call = r#"case "$line" in
+        *'"method":"check"'*) sleep 600 ;;
+        *) printf '{"jsonrpc":"2.0","id":%s,"result":[]}\n' "$id" ;;
+      esac"#;
+    let s = setup("echo $$ > self.pid", on_call);
+    let p = ProcessProvider::spawn(&s.plugin, opts(&s.work, Duration::from_secs(5)))
+        .await
+        .expect("spawn");
+    let pid = read_pid(&s.work.join("self.pid"));
+
+    let abandoned =
+        tokio::time::timeout(Duration::from_millis(100), p.check(&Config::default())).await;
+    assert!(abandoned.is_err(), "the caller gave up");
+
+    let podcasts = p
+        .podcasts(&Config::default())
+        .await
+        .expect("a fresh plugin");
+    assert!(podcasts.is_empty());
+    assert_eq!(p.status(), ProcessStatus::Running);
+    assert_ne!(read_pid(&s.work.join("self.pid")), pid, "a new process");
+}
+
 #[test]
 fn sdk_11_truncate_line_cuts_at_a_char_boundary() {
     let line = "é".repeat(750);

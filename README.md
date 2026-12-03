@@ -155,7 +155,7 @@ Newline-delimited JSON-RPC 2.0 over the child's stdin and stdout, one call at a 
 | `media` | `{"config":{…},"podcast":"…","episode":"…","dest":"/abs/path"}` | `Media`, e.g. `{"kind":"url","url":"…","expires_at":null}` |
 
 - **Errors.** `{"jsonrpc":"2.0","id":n,"error":{"code":-32000,"message":<detail()>,"data":{"kind":<kind()>}}}`. An unknown method is `-32601`, which rpodder reads as `Unsupported`. Any other code, or a missing or unknown kind, is read as `Internal(message)`.
-- **What `serve_io` does with bad input.** A line that is not JSON gets `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`. JSON that is not a request object gets `-32600`. A request without `id` is a notification: it is not run and gets no reply. Params that do not deserialize get `-32602` with serde's message. `jsonrpc` is not checked. Serving goes on after each of these, and EOF ends it.
+- **What `serve_io` does with bad input.** A line that is not JSON gets `{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"parse error"}}`. JSON that is not a request object gets `-32600`. A request without `id` is a notification: it is not run and gets no reply. Params that do not deserialize get `-32602` with the fixed message `invalid params`, since serde's text can quote a config value. `jsonrpc` is not checked. Serving goes on after each of these, and EOF ends it.
 
 A plugin written in another language only has to follow this section and the rules above.
 

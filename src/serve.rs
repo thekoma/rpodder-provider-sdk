@@ -166,8 +166,11 @@ async fn dispatch<P: Provider>(provider: &P, method: &str, params: Value) -> Out
     }
 }
 
+/// A fixed message: serde's text can quote the value it refused, which may be
+/// a credential from the config, and an error from a `Value` has no position
+/// to give instead.
 fn parse<T: serde::de::DeserializeOwned>(params: Value) -> Result<T, Outcome> {
-    serde_json::from_value(params).map_err(|e| plain_error(INVALID_PARAMS, e.to_string()))
+    serde_json::from_value(params).map_err(|_| plain_error(INVALID_PARAMS, "invalid params"))
 }
 
 fn to_result<T: Serialize>(result: Result<T, crate::ProviderError>) -> Outcome {

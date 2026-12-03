@@ -144,6 +144,13 @@ async fn sdk_02_serve_io_with_the_fake() {
     assert_eq!(reply["error"]["code"], json!(-32602));
     let reply = client.call(12, "check", json!({})).await;
     assert_eq!(reply["error"]["code"], json!(-32602));
+    let reply = client.call(14, "check", json!({"config": "tok-999"})).await;
+    assert_eq!(reply["error"]["code"], json!(-32602));
+    assert_eq!(
+        reply["error"]["message"],
+        json!("invalid params"),
+        "serde would quote tok-999"
+    );
 
     let reply = client
         .call(

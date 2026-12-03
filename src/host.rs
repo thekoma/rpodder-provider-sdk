@@ -573,7 +573,12 @@ impl Running {
     /// Kills the whole group, then reaps the child.
     async fn kill(mut self) -> Option<ExitStatus> {
         // The group first, while the leader is unreaped, so its pid cannot
-        // have been reused yet.
+        // have been reused yet. After `try_wait` has reaped a child that died
+        // while idle, this still holds while the group has members, because
+        // the kernel never hands out a pid that is still a live group's id; an
+        // empty group makes killpg fail with ESRCH, unless the pid counter
+        // wrapped and a new process made itself leader of that very group
+        // within the few instructions since the reap.
         kill_group(self.pgid);
         let _ = self.child.start_kill();
         match tokio::time::timeout(REAP_TIMEOUT, self.child.wait()).await {
