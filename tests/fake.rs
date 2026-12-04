@@ -6,8 +6,8 @@ use std::path::Path;
 
 use chrono::{TimeZone, Utc};
 use rpodder_provider_sdk::{
-    CONTRACT_MAJOR, Config, ConfigField, FakeProvider, FieldKind, Media, Provider, ProviderError,
-    validate_describe,
+    CONTRACT_MAJOR, Config, ConfigField, FakeProvider, FieldKind, Media, MediaRequest, Provider,
+    ProviderError, validate_describe,
 };
 use serde_json::{Value, json};
 
@@ -16,6 +16,16 @@ fn config(value: Value) -> Config {
         unreachable!("tests pass JSON objects");
     };
     Config(map)
+}
+
+fn request(podcast: &str, episode: &str, dest: &Path) -> MediaRequest {
+    MediaRequest {
+        podcast: podcast.to_owned(),
+        episode: episode.to_owned(),
+        dest: dest.to_path_buf(),
+        max_bytes: None,
+        max_rate: None,
+    }
 }
 
 fn titles(episodes: &[rpodder_provider_sdk::ProviderEpisode]) -> Vec<&str> {
@@ -57,9 +67,7 @@ fn builders_change_the_describe() {
         label: "Channels".to_owned(),
         kind: FieldKind::TextList,
         required: true,
-        help: None,
-        default: None,
-        options: Vec::new(),
+        ..ConfigField::default()
     };
     let d = FakeProvider::default()
         .with_schema(2, [FakeProvider::default_fields(), vec![channels]].concat())
@@ -217,18 +225,131 @@ async fn unknown_podcast_and_media() {
     ));
     let dest = Path::new("/tmp/x");
     assert_eq!(
-        fake.media(&cfg, "p1", "e1", dest).await.expect("media"),
+        fake.media(&cfg, &request("p1", "e1", dest))
+            .await
+            .expect("media"),
         Media::Url {
             url: "https://media.test/p1/e1.mp3".to_owned(),
             expires_at: None
         }
     );
     assert!(matches!(
-        fake.media(&cfg, "p2", "e3", dest).await,
+        fake.media(&cfg, &request("p2", "e3", dest)).await,
         Err(ProviderError::Unsupported)
     ));
     assert!(matches!(
-        fake.media(&cfg, "p1", "e9", dest).await,
+        fake.media(&cfg, &request("p1", "e9", dest)).await,
         Err(ProviderError::BadRequest(_))
     ));
+}
+
+#[tokio::test]
+async fn sources_turn_on_resolve_and_one_episode_per_resolved_podcast() {
+    let cfg = config(json!({}));
+    assert!(matches!(
+        FakeProvider::default()
+            .resolve(&cfg, "https://fake.test/p9")
+            .await,
+        Err(ProviderError::Unsupported)
+    ));
+
+    let fake = FakeProvider::default().with_sources(&["fake.test"]);
+    assert_eq!(fake.describe().sources, ["fake.test"]);
+    assert!(validate_describe(&fake.describe()).is_ok());
+    let podcast = fake
+        .resolve(&cfg, "https://fake.test/p9")
+        .await
+        .expect("resolves");
+    assert_eq!(podcast.id, "p9");
+    assert_eq!(podcast.title, "Fake p9");
+    for refused in [
+        "https://fake.test/a/b",
+        "https://fake.test/",
+        "https://other.test/p9",
+        "http://fake.test/p9",
+        "https://fake.test/p9?x=1",
+    ] {
+        assert!(
+            matches!(
+                fake.resolve(&cfg, refused).await,
+                Err(ProviderError::BadRequest(m)) if m == "not a fake page"
+            ),
+            "{refused}"
+        );
+    }
+
+    let episodes = fake.episodes(&cfg, "p9", None).await.expect("episodes");
+    assert_eq!(episodes.len(), 1);
+    let e = &episodes[0];
+    assert_eq!(e.id, "p9-e1");
+    assert_eq!(e.title, "Fake p9 1");
+    assert_eq!(e.media, None);
+    assert_eq!(e.mimetype.as_deref(), Some("audio/mpeg"));
+    assert_eq!(
+        e.released,
+        Utc.with_ymd_and_hms(2026, 1, 1, 6, 0, 0).single()
+    );
+    assert_eq!(fake.episodes_calls(), 1);
+}
+
+#[tokio::test]
+async fn file_media_writes_the_bytes_to_dest_within_max_bytes() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dest = dir.path().join("out");
+    let cfg = config(json!({}));
+    let fake = FakeProvider::default()
+        .with_sources(&["fake.test"])
+        .with_file_media(b"fake audio");
+    let watcher = fake.clone();
+    assert!(fake.describe().media);
+
+    let answer = fake
+        .media(&cfg, &request("p9", "p9-e1", &dest))
+        .await
+        .expect("media");
+    assert_eq!(
+        answer,
+        Media::File {
+            mime: "audio/mpeg".to_owned(),
+            size: 10
+        }
+    );
+    assert_eq!(std::fs::read(&dest).expect("written"), b"fake audio");
+
+    let answer = fake
+        .media(&cfg, &request("p2", "e3", &dest))
+        .await
+        .expect("p2/e3 has no public URL");
+    assert!(matches!(answer, Media::File { size: 10, .. }));
+
+    std::fs::remove_file(&dest).expect("remove");
+    let small = MediaRequest {
+        max_bytes: Some(9),
+        ..request("p9", "p9-e1", &dest)
+    };
+    assert!(matches!(
+        fake.media(&cfg, &small).await,
+        Err(ProviderError::BadRequest(m)) if m == "too large"
+    ));
+    assert!(!dest.exists(), "nothing written past max_bytes");
+
+    assert_eq!(watcher.media_calls(), 3, "clones share the counter");
+}
+
+#[tokio::test]
+async fn fail_applies_to_media_of_the_failing_podcast() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    let dest = dir.path().join("out");
+    let fake = FakeProvider::default()
+        .with_sources(&["fake.test"])
+        .with_file_media(b"x");
+    let cfg = config(json!({"fail": "auth", "fail_podcast": "p9"}));
+    assert!(matches!(
+        fake.media(&cfg, &request("p9", "p9-e1", &dest)).await,
+        Err(ProviderError::Auth(_))
+    ));
+    fake.check(&cfg).await.expect("check is not that podcast");
+    fake.media(&cfg, &request("p2", "e3", &dest))
+        .await
+        .expect("another podcast");
 }

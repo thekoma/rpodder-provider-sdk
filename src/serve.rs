@@ -5,7 +5,8 @@ use tokio::io::{AsyncBufRead, AsyncWrite, AsyncWriteExt, BufReader};
 use crate::Provider;
 use crate::protocol::{
     ConfigParams, EpisodesParams, ErrorObject, INVALID_PARAMS, INVALID_REQUEST, LineRead,
-    MAX_LINE_BYTES, METHOD_NOT_FOUND, MediaParams, Overflow, PARSE_ERROR, error_object, read_line,
+    MAX_LINE_BYTES, METHOD_NOT_FOUND, MediaParams, Overflow, PARSE_ERROR, ResolveParams,
+    error_object, read_line,
 };
 
 const LOG_TARGET: &str = "rpodder_provider_sdk::serve";
@@ -155,11 +156,20 @@ async fn dispatch<P: Provider>(provider: &P, method: &str, params: Value) -> Out
             Err(e) => e,
         },
         "media" => match parse::<MediaParams>(params) {
-            Ok(p) => to_result(
-                provider
-                    .media(&p.config, &p.podcast, &p.episode, &p.dest)
-                    .await,
-            ),
+            Ok(p) => {
+                let request = crate::MediaRequest {
+                    podcast: p.podcast,
+                    episode: p.episode,
+                    dest: p.dest,
+                    max_bytes: p.max_bytes,
+                    max_rate: p.max_rate,
+                };
+                to_result(provider.media(&p.config, &request).await)
+            }
+            Err(e) => e,
+        },
+        "resolve" => match parse::<ResolveParams>(params) {
+            Ok(p) => to_result(provider.resolve(&p.config, &p.url).await),
             Err(e) => e,
         },
         _ => plain_error(METHOD_NOT_FOUND, "method not found"),

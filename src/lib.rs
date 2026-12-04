@@ -30,9 +30,10 @@ pub use error::ProviderError;
 pub use provider::Provider;
 pub use serve::{run, serve_io};
 pub use types::{
-    Config, ConfigField, Describe, FieldKind, Media, ProviderEpisode, ProviderPodcast, SelectOption,
+    Config, ConfigField, Describe, FieldKind, Media, MediaRequest, ProviderEpisode,
+    ProviderPodcast, SelectOption,
 };
-pub use validate::{validate_describe, validate_value};
+pub use validate::{MULTILINE_SECRET_MAX_CHARS, validate_describe, validate_value};
 
 #[cfg(feature = "fake")]
 pub use fake::FakeProvider;

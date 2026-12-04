@@ -1,7 +1,7 @@
 //! SDK tests 1, 5, 6 and 7 (validation), plus the error kinds.
 
 use rpodder_provider_sdk::{
-    Config, ConfigField, Describe, FieldKind, Media, ProviderError, SelectOption,
+    CONTRACT_MAJOR, Config, ConfigField, Describe, FieldKind, Media, ProviderError, SelectOption,
     validate_describe, validate_value,
 };
 use serde_json::{Value, json};
@@ -12,9 +12,7 @@ fn field(key: &str, kind: FieldKind, required: bool) -> ConfigField {
         label: key.to_owned(),
         kind,
         required,
-        help: None,
-        default: None,
-        options: Vec::new(),
+        ..ConfigField::default()
     }
 }
 
@@ -39,6 +37,7 @@ fn describe(config: Vec<ConfigField>) -> Describe {
         contract: 1,
         config_version: 1,
         config,
+        ..Describe::default()
     }
 }
 
@@ -322,4 +321,50 @@ fn error_kind_and_detail() {
         ProviderError::Auth("x".into()).to_string(),
         "authentication failed: x"
     );
+}
+
+#[test]
+fn describe_without_new_keys_parses() {
+    let d: Describe = serde_json::from_str(
+        r#"{"id":"x","name":"X","version":"1","contract":1,"config_version":2,
+            "config":[{"key":"pw","label":"Password","kind":"secret","required":true}]}"#,
+    )
+    .expect("a 0.1.0 describe parses");
+    assert!(!d.media);
+    assert!(d.sources.is_empty());
+    assert!(!d.config[0].multiline);
+
+    // And the new keys stay off the wire when unused, so a 0.1.0 host sees
+    // the describe it knows.
+    let wire = serde_json::to_value(&d).expect("encodes");
+    assert!(wire.get("media").is_none() && wire.get("sources").is_none());
+    assert!(wire["config"][0].get("multiline").is_none());
+
+    let d: Describe = serde_json::from_str(
+        r#"{"id":"x","name":"X","version":"1","contract":1,"media":true,
+            "sources":["fake.test"],
+            "config":[{"key":"c","label":"C","kind":"secret","multiline":true}]}"#,
+    )
+    .expect("parses");
+    assert!(d.media);
+    assert_eq!(d.sources, ["fake.test"]);
+    assert!(d.config[0].multiline);
+}
+
+#[test]
+fn describe_default_contract() {
+    let d = Describe::default();
+    assert_eq!(d.contract, CONTRACT_MAJOR);
+    assert_eq!(d.config_version, 0);
+    assert!(d.config.is_empty() && !d.media && d.sources.is_empty());
+    let d = Describe {
+        id: "demo".to_owned(),
+        name: "Demo".to_owned(),
+        version: "1.0.0".to_owned(),
+        ..Describe::default()
+    };
+    assert_eq!(validate_describe(&d), Ok(()));
+    assert_eq!(FieldKind::default(), FieldKind::Text);
+    let f = ConfigField::default();
+    assert!(!f.multiline && !f.required && f.options.is_empty());
 }

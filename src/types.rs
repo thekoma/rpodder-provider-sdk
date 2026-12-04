@@ -1,4 +1,5 @@
 use std::fmt;
+use std::path::PathBuf;
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -19,10 +20,38 @@ pub struct Describe {
     pub config_version: u32,
     #[serde(default)]
     pub config: Vec<ConfigField>,
+    /// The plugin answers `media()` with [`Media::File`] for episodes it lists
+    /// with `media: None`. Hosts keep such episodes only when this is true.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub media: bool,
+    /// Host names (lowercase, no scheme, port or path) of pages a user can
+    /// paste to add a podcast. Non-empty means the plugin answers `resolve()`.
+    /// Matched exactly: list every variant (`www.youtube.com`, `youtube.com`,
+    /// `m.youtube.com`, `youtu.be`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<String>,
+}
+
+/// Written by hand so that `contract` is [`CONTRACT_MAJOR`](crate::CONTRACT_MAJOR):
+/// everything else is empty, 0 or false. `Describe { id, name, version,
+/// ..Default::default() }` is a valid describe once the strings are set.
+impl Default for Describe {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            version: String::new(),
+            contract: crate::CONTRACT_MAJOR,
+            config_version: 0,
+            config: Vec::new(),
+            media: false,
+            sources: Vec::new(),
+        }
+    }
 }
 
 /// One setting of a plugin, rendered by rpodder as a form control.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ConfigField {
     /// `^[a-z0-9_]{1,32}$`, unique within `config`.
     pub key: String,
@@ -38,6 +67,11 @@ pub struct ConfigField {
     /// [`FieldKind::Select`] only, at least one.
     #[serde(default)]
     pub options: Vec<SelectOption>,
+    /// Only with [`FieldKind::Secret`]: the value may hold newlines and up to
+    /// [`MULTILINE_SECRET_MAX_CHARS`](crate::MULTILINE_SECRET_MAX_CHARS)
+    /// chars; hosts show a multi-line input.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub multiline: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,9 +80,10 @@ pub struct SelectOption {
     pub label: String,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FieldKind {
+    #[default]
     Text,
     Secret,
     Number,
@@ -57,7 +92,7 @@ pub enum FieldKind {
     TextList,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderPodcast {
     /// Stable, unique within the provider; 1-128 chars, no control characters,
     /// not `.` or `..`.
@@ -77,7 +112,7 @@ pub struct ProviderPodcast {
     pub language: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct ProviderEpisode {
     /// Stable, unique within the podcast.
     pub id: String,
@@ -118,6 +153,27 @@ pub enum Media {
     },
     /// The bytes are already written to `dest`.
     File { mime: String, size: u64 },
+}
+
+/// What `media()` gets.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaRequest {
+    /// [`ProviderPodcast::id`].
+    pub podcast: String,
+    /// [`ProviderEpisode::id`].
+    pub episode: String,
+    /// The plugin writes the file here for [`Media::File`].
+    pub dest: PathBuf,
+    /// Answer `BadRequest("too large")` rather than write more than this.
+    pub max_bytes: Option<u64>,
+    /// Download no faster than this, in bytes per second.
+    pub max_rate: Option<u64>,
+}
+
+// serde's `skip_serializing_if` passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The settings, one JSON value per key: Text, Secret, Select → string;

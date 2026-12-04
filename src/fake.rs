@@ -1,11 +1,12 @@
-use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use chrono::{DateTime, TimeZone, Utc};
 
 use crate::{
-    CONTRACT_MAJOR, Config, ConfigField, Describe, FieldKind, Media, Provider, ProviderEpisode,
-    ProviderError, ProviderPodcast, SelectOption,
+    CONTRACT_MAJOR, Config, ConfigField, Describe, FieldKind, Media, MediaRequest, Provider,
+    ProviderEpisode, ProviderError, ProviderPodcast, SelectOption,
 };
 
 const FAIL_CHOICES: [&str; 6] = ["none", "auth", "limited", "bad_request", "crash", "hang"];
@@ -15,16 +16,24 @@ const CRASH_EXIT_STATUS: i32 = 3;
 /// A provider with fixed data, steered by its own settings, for the SDK's and
 /// rpodder's tests.
 ///
-/// - `fail` makes `check`, `podcasts` and `episodes` fail (`auth`, `limited`,
-///   `bad_request`, `crash`, `hang`); with `fail_podcast` set, only `episodes`
-///   of that podcast fails.
+/// - `fail` makes `check`, `podcasts`, `episodes` and `media` fail (`auth`,
+///   `limited`, `bad_request`, `crash`, `hang`); with `fail_podcast` set, only
+///   `episodes` and `media` of that podcast fail.
 /// - `title_suffix` is appended to every episode title, so a test changes the
 ///   data by changing the config.
+/// - [`with_sources`](Self::with_sources) and
+///   [`with_file_media`](Self::with_file_media) turn on `resolve` and `File`
+///   answers.
+///
+/// Clones share the call counters, so a test keeps a clone to read them.
 #[derive(Clone, Debug)]
 pub struct FakeProvider {
     describe: Describe,
     media_base: String,
     exit_on_crash: bool,
+    file_media: Option<Vec<u8>>,
+    media_calls: Arc<AtomicUsize>,
+    episodes_calls: Arc<AtomicUsize>,
 }
 
 impl Default for FakeProvider {
@@ -37,9 +46,13 @@ impl Default for FakeProvider {
                 contract: CONTRACT_MAJOR,
                 config_version: 1,
                 config: Self::default_fields(),
+                ..Describe::default()
             },
             media_base: "https://media.test".to_owned(),
             exit_on_crash: false,
+            file_media: None,
+            media_calls: Arc::default(),
+            episodes_calls: Arc::default(),
         }
     }
 }
@@ -56,7 +69,7 @@ impl FakeProvider {
                 required: true,
                 help: None,
                 default: None,
-                options: Vec::new(),
+                ..ConfigField::default()
             },
             ConfigField {
                 key: "fail".to_owned(),
@@ -72,6 +85,7 @@ impl FakeProvider {
                         label: (*choice).to_owned(),
                     })
                     .collect(),
+                ..ConfigField::default()
             },
             ConfigField {
                 key: "fail_podcast".to_owned(),
@@ -80,7 +94,7 @@ impl FakeProvider {
                 required: false,
                 help: None,
                 default: None,
-                options: Vec::new(),
+                ..ConfigField::default()
             },
             ConfigField {
                 key: "title_suffix".to_owned(),
@@ -89,7 +103,7 @@ impl FakeProvider {
                 required: false,
                 help: None,
                 default: None,
-                options: Vec::new(),
+                ..ConfigField::default()
             },
         ]
     }
@@ -125,6 +139,44 @@ impl FakeProvider {
         self
     }
 
+    /// Declares `sources` and answers `resolve`: `https://<source>/<id>` (one
+    /// path segment, no query) is podcast `<id>` titled `Fake <id>`; any other
+    /// URL is `BadRequest("not a fake page")`. `episodes` of such a podcast
+    /// (any id but `p1` and `p2`) is one episode `<id>-e1` without media.
+    pub fn with_sources(mut self, sources: &[&str]) -> Self {
+        self.describe.sources = sources.iter().map(|s| (*s).to_owned()).collect();
+        self
+    }
+
+    /// Sets `describe.media` and answers `media` for every episode without a
+    /// public URL (p2/e3, and each `<id>-e1`) by writing `bytes` to `dest`:
+    /// `File { mime: "audio/mpeg", size }`. When `max_bytes` is smaller than
+    /// `bytes` it writes nothing and answers `BadRequest("too large")`.
+    pub fn with_file_media(mut self, bytes: &[u8]) -> Self {
+        self.describe.media = true;
+        self.file_media = Some(bytes.to_vec());
+        self
+    }
+
+    /// `media` calls so far, on this fake and its clones.
+    pub fn media_calls(&self) -> usize {
+        self.media_calls.load(Ordering::SeqCst)
+    }
+
+    /// `episodes` calls so far, on this fake and its clones.
+    pub fn episodes_calls(&self) -> usize {
+        self.episodes_calls.load(Ordering::SeqCst)
+    }
+
+    /// The podcast id of a page this fake resolves.
+    fn resolved_id<'a>(&self, url: &'a str) -> Option<&'a str> {
+        let rest = url.strip_prefix("https://")?;
+        let (host, id) = rest.split_once('/')?;
+        let known = self.describe.sources.iter().any(|s| s == host);
+        let plain = !id.is_empty() && !id.contains(['/', '?', '#']);
+        (known && plain).then_some(id)
+    }
+
     /// Applies `fail`. `podcast` is Some only for `episodes`.
     async fn fail_if_asked(
         &self,
@@ -151,7 +203,7 @@ impl FakeProvider {
 
     fn all_episodes(&self, podcast: &str, title_suffix: &str) -> Option<Vec<ProviderEpisode>> {
         if podcast != "p1" && podcast != "p2" {
-            return None;
+            return self.resolved_episodes(podcast, title_suffix);
         }
         let episodes = (1..=3u32)
             .rev()
@@ -176,6 +228,27 @@ impl FakeProvider {
             })
             .collect();
         Some(episodes)
+    }
+}
+
+impl FakeProvider {
+    /// The one episode of a podcast added through `resolve`.
+    fn resolved_episodes(&self, podcast: &str, title_suffix: &str) -> Option<Vec<ProviderEpisode>> {
+        if self.describe.sources.is_empty() || podcast.is_empty() {
+            return None;
+        }
+        Some(vec![ProviderEpisode {
+            id: format!("{podcast}-e1"),
+            title: format!("Fake {podcast} 1{title_suffix}"),
+            description: String::new(),
+            guid: None,
+            link: None,
+            released: released(1),
+            duration: None,
+            filesize: None,
+            mimetype: Some("audio/mpeg".to_owned()),
+            media: None,
+        }])
     }
 }
 
@@ -224,6 +297,7 @@ impl Provider for FakeProvider {
         podcast: &str,
         since: Option<DateTime<Utc>>,
     ) -> Result<Vec<ProviderEpisode>, ProviderError> {
+        self.episodes_calls.fetch_add(1, Ordering::SeqCst);
         self.fail_if_asked(config, Some(podcast)).await?;
         let suffix = config.str("title_suffix").unwrap_or("");
         let Some(mut episodes) = self.all_episodes(podcast, suffix) else {
@@ -235,25 +309,51 @@ impl Provider for FakeProvider {
         Ok(episodes)
     }
 
-    async fn media(
-        &self,
-        _config: &Config,
-        podcast: &str,
-        episode: &str,
-        _dest: &Path,
-    ) -> Result<Media, ProviderError> {
-        let Some(episodes) = self.all_episodes(podcast, "") else {
+    async fn media(&self, config: &Config, request: &MediaRequest) -> Result<Media, ProviderError> {
+        self.media_calls.fetch_add(1, Ordering::SeqCst);
+        self.fail_if_asked(config, Some(&request.podcast)).await?;
+        let Some(episodes) = self.all_episodes(&request.podcast, "") else {
             return Err(ProviderError::BadRequest("unknown podcast".to_owned()));
         };
-        let Some(found) = episodes.into_iter().find(|e| e.id == episode) else {
+        let Some(found) = episodes.into_iter().find(|e| e.id == request.episode) else {
             return Err(ProviderError::BadRequest("unknown episode".to_owned()));
         };
-        match found.media {
-            Some(url) => Ok(Media::Url {
+        if let Some(url) = found.media {
+            return Ok(Media::Url {
                 url,
                 expires_at: None,
-            }),
-            None => Err(ProviderError::Unsupported),
+            });
         }
+        let Some(bytes) = &self.file_media else {
+            return Err(ProviderError::Unsupported);
+        };
+        let size = bytes.len() as u64;
+        if request.max_bytes.is_some_and(|max| max < size) {
+            return Err(ProviderError::BadRequest("too large".to_owned()));
+        }
+        std::fs::write(&request.dest, bytes)
+            .map_err(|e| ProviderError::Internal(format!("cannot write the file: {e}")))?;
+        Ok(Media::File {
+            mime: "audio/mpeg".to_owned(),
+            size,
+        })
+    }
+
+    async fn resolve(&self, _config: &Config, url: &str) -> Result<ProviderPodcast, ProviderError> {
+        if self.describe.sources.is_empty() {
+            return Err(ProviderError::Unsupported);
+        }
+        let Some(id) = self.resolved_id(url) else {
+            return Err(ProviderError::BadRequest("not a fake page".to_owned()));
+        };
+        Ok(ProviderPodcast {
+            id: id.to_owned(),
+            title: format!("Fake {id}"),
+            description: String::new(),
+            author: None,
+            image: None,
+            link: Some(url.to_owned()),
+            language: None,
+        })
     }
 }

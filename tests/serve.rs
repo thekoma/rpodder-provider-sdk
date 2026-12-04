@@ -1,7 +1,10 @@
 //! SDK test 2 (`serve_io` with the fake) and the `serve_io` half of test 7.
 
+use std::sync::{Arc, Mutex};
+
 use rpodder_provider_sdk::{
-    Config, Describe, Provider, ProviderEpisode, ProviderError, ProviderPodcast, serve_io,
+    Config, Describe, Media, MediaRequest, Provider, ProviderEpisode, ProviderError,
+    ProviderPodcast, serve_io,
 };
 use serde_json::{Value, json};
 use tokio::io::{
@@ -208,6 +211,7 @@ impl Provider for CrashingCheck {
             contract: 1,
             config_version: 0,
             config: Vec::new(),
+            ..Describe::default()
         }
     }
 
@@ -255,4 +259,168 @@ async fn sdk_07_serve_io_sends_host_only_errors_as_internal() {
     );
 
     client.finish().await;
+}
+
+#[cfg(feature = "fake")]
+#[tokio::test]
+async fn resolve_round_trip() {
+    use rpodder_provider_sdk::FakeProvider;
+
+    let mut client = Client::start(FakeProvider::default().with_sources(&["fake.test"]));
+    let config = json!({"token": "t"});
+
+    let reply = client.call(1, "describe", json!({})).await;
+    assert_eq!(reply["result"]["sources"], json!(["fake.test"]));
+
+    let reply = client
+        .call(
+            2,
+            "resolve",
+            json!({"config": config, "url": "https://fake.test/abc"}),
+        )
+        .await;
+    assert_eq!(reply["result"]["id"], json!("abc"));
+    assert_eq!(reply["result"]["title"], json!("Fake abc"));
+    assert_eq!(reply["result"]["link"], json!("https://fake.test/abc"));
+
+    let reply = client
+        .call(
+            3,
+            "resolve",
+            json!({"config": config, "url": "https://other.test/abc"}),
+        )
+        .await;
+    assert_eq!(reply["error"]["code"], json!(-32000));
+    assert_eq!(reply["error"]["data"]["kind"], json!("bad_request"));
+
+    let reply = client.call(4, "resolve", json!({"config": config})).await;
+    assert_eq!(reply["error"]["code"], json!(-32602), "url is required");
+    client.finish().await;
+
+    let mut client = Client::start(FakeProvider::default());
+    let reply = client.call(1, "describe", json!({})).await;
+    assert!(
+        reply["result"].get("sources").is_none(),
+        "no sources, no key: {reply}"
+    );
+    let reply = client
+        .call(
+            2,
+            "resolve",
+            json!({"config": config, "url": "https://fake.test/abc"}),
+        )
+        .await;
+    assert_eq!(
+        reply["error"]["data"]["kind"],
+        json!("unsupported"),
+        "the default resolve()"
+    );
+    client.finish().await;
+}
+
+/// Records every `MediaRequest` it gets.
+#[derive(Clone, Default)]
+struct RecordingMedia {
+    requests: Arc<Mutex<Vec<MediaRequest>>>,
+}
+
+#[async_trait::async_trait]
+impl Provider for RecordingMedia {
+    fn describe(&self) -> Describe {
+        Describe {
+            id: "recording".to_owned(),
+            name: "Recording".to_owned(),
+            version: "1".to_owned(),
+            media: true,
+            ..Describe::default()
+        }
+    }
+
+    async fn check(&self, _config: &Config) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
+    async fn podcasts(&self, _config: &Config) -> Result<Vec<ProviderPodcast>, ProviderError> {
+        Ok(Vec::new())
+    }
+
+    async fn episodes(
+        &self,
+        _config: &Config,
+        _podcast: &str,
+        _since: Option<chrono::DateTime<chrono::Utc>>,
+    ) -> Result<Vec<ProviderEpisode>, ProviderError> {
+        Ok(Vec::new())
+    }
+
+    async fn media(
+        &self,
+        _config: &Config,
+        request: &MediaRequest,
+    ) -> Result<Media, ProviderError> {
+        self.requests
+            .lock()
+            .expect("requests lock")
+            .push(request.clone());
+        Ok(Media::File {
+            mime: "audio/mp4".to_owned(),
+            size: 1,
+        })
+    }
+}
+
+#[tokio::test]
+async fn media_params_carry_limits() {
+    let provider = RecordingMedia::default();
+    let requests = Arc::clone(&provider.requests);
+    let mut client = Client::start(provider);
+
+    let reply = client.call(1, "describe", json!({})).await;
+    assert_eq!(reply["result"]["media"], json!(true));
+
+    let reply = client
+        .call(
+            2,
+            "media",
+            json!({"config": {}, "podcast": "p", "episode": "e", "dest": "/d/f",
+                   "max_bytes": 1000, "max_rate": 250}),
+        )
+        .await;
+    assert_eq!(
+        reply["result"],
+        json!({"kind": "file", "mime": "audio/mp4", "size": 1})
+    );
+    let reply = client
+        .call(
+            3,
+            "media",
+            json!({"config": {}, "podcast": "p", "episode": "e", "dest": "/d/g"}),
+        )
+        .await;
+    assert!(
+        reply.get("result").is_some(),
+        "limits are optional: {reply}"
+    );
+    client.finish().await;
+
+    let requests = requests.lock().expect("requests lock").clone();
+    assert_eq!(
+        requests,
+        [
+            MediaRequest {
+                podcast: "p".to_owned(),
+                episode: "e".to_owned(),
+                dest: "/d/f".into(),
+                max_bytes: Some(1000),
+                max_rate: Some(250),
+            },
+            MediaRequest {
+                podcast: "p".to_owned(),
+                episode: "e".to_owned(),
+                dest: "/d/g".into(),
+                max_bytes: None,
+                max_rate: None,
+            },
+        ]
+    );
 }

@@ -5,7 +5,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use rpodder_provider_sdk::{
-    Config, ProcessProvider, ProcessStatus, Provider, ProviderError, SpawnOptions,
+    Config, Media, MediaRequest, ProcessProvider, ProcessStatus, Provider, ProviderError,
+    SpawnOptions,
 };
 use serde_json::{Value, json};
 
@@ -137,4 +138,50 @@ async fn overrides_config_version() {
         .await
         .expect("spawn");
     assert_eq!(fake.describe().config_version, 7);
+}
+
+#[tokio::test]
+async fn overrides_sources_and_file_media() {
+    let dir = tempfile::tempdir().expect("temp dir");
+    std::fs::write(
+        dir.path().join("fake-overrides.json"),
+        r#"{"sources":["fake.test"],"file_media":"fake audio"}"#,
+    )
+    .expect("write");
+    let fake = ProcessProvider::spawn(Path::new(FAKE_BIN), opts(dir.path()))
+        .await
+        .expect("spawn");
+    assert_eq!(fake.describe().sources, ["fake.test"]);
+    assert!(fake.describe().media);
+
+    let podcast = fake
+        .resolve(&config("none"), "https://fake.test/abc")
+        .await
+        .expect("resolve");
+    assert_eq!(podcast.id, "abc");
+    let episodes = fake
+        .episodes(&config("none"), "abc", None)
+        .await
+        .expect("episodes");
+    assert_eq!(episodes.len(), 1);
+    assert_eq!(episodes[0].media, None);
+
+    let out = tempfile::tempdir().expect("out dir");
+    let dest = out.path().join("abc-e1.mp3");
+    let request = MediaRequest {
+        podcast: "abc".to_owned(),
+        episode: "abc-e1".to_owned(),
+        dest: dest.clone(),
+        max_bytes: None,
+        max_rate: None,
+    };
+    let media = fake.media(&config("none"), &request).await.expect("media");
+    assert_eq!(
+        media,
+        Media::File {
+            mime: "audio/mpeg".to_owned(),
+            size: 10
+        }
+    );
+    assert_eq!(std::fs::read(&dest).expect("the file"), b"fake audio");
 }

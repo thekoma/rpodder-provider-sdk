@@ -150,6 +150,17 @@ pub(crate) struct MediaParams {
     pub podcast: String,
     pub episode: String,
     pub dest: std::path::PathBuf,
+    /// Absent from a 0.1.0 host.
+    #[serde(default)]
+    pub max_bytes: Option<u64>,
+    #[serde(default)]
+    pub max_rate: Option<u64>,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct ResolveParams {
+    pub config: crate::Config,
+    pub url: String,
 }
 
 #[cfg(test)]

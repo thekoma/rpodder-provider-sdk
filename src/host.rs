@@ -17,8 +17,8 @@ use tokio::sync::Mutex;
 
 use crate::protocol::{LineRead, MAX_LINE_BYTES, Overflow, error_from_reply, read_line};
 use crate::{
-    CONTRACT_MAJOR, Config, Describe, Media, Provider, ProviderEpisode, ProviderError,
-    ProviderPodcast, validate_describe,
+    CONTRACT_MAJOR, Config, Describe, Media, MediaRequest, Provider, ProviderEpisode,
+    ProviderError, ProviderPodcast, validate_describe,
 };
 
 const DEFAULT_DESCRIBE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -285,26 +285,26 @@ impl Provider for ProcessProvider {
         .await
     }
 
-    async fn media(
-        &self,
-        config: &Config,
-        podcast: &str,
-        episode: &str,
-        dest: &Path,
-    ) -> Result<Media, ProviderError> {
+    async fn media(&self, config: &Config, request: &MediaRequest) -> Result<Media, ProviderError> {
         // The plugin runs in another cwd.
-        let dest = std::path::absolute(dest)
+        let dest = std::path::absolute(&request.dest)
             .map_err(|e| ProviderError::Internal(format!("cannot resolve the destination: {e}")))?;
         self.call(
             "media",
             &MediaArgs {
                 config,
-                podcast,
-                episode,
+                podcast: &request.podcast,
+                episode: &request.episode,
                 dest: &dest,
+                max_bytes: request.max_bytes,
+                max_rate: request.max_rate,
             },
         )
         .await
+    }
+
+    async fn resolve(&self, config: &Config, url: &str) -> Result<ProviderPodcast, ProviderError> {
+        self.call("resolve", &ResolveArgs { config, url }).await
     }
 }
 
@@ -336,12 +336,24 @@ struct EpisodesArgs<'a> {
     since: Option<DateTime<Utc>>,
 }
 
+/// Serialized in this field order; the limits are left out when None, so a
+/// 0.1.0 plugin sees the request it knows.
 #[derive(Serialize)]
 struct MediaArgs<'a> {
     config: &'a Config,
     podcast: &'a str,
     episode: &'a str,
     dest: &'a Path,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_rate: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ResolveArgs<'a> {
+    config: &'a Config,
+    url: &'a str,
 }
 
 #[derive(Serialize)]
@@ -578,13 +590,24 @@ impl Running {
         // the kernel never hands out a pid that is still a live group's id; an
         // empty group makes killpg fail with ESRCH, unless the pid counter
         // wrapped and a new process made itself leader of that very group
-        // within the few instructions since the reap.
-        kill_group(self.pgid);
+        // within the few instructions since the reap. The same reasoning
+        // covers `Drop`.
+        kill_group(self.pgid.take());
         let _ = self.child.start_kill();
         match tokio::time::timeout(REAP_TIMEOUT, self.child.wait()).await {
             Ok(Ok(status)) => Some(status),
             _ => None,
         }
+    }
+}
+
+/// A `Running` dropped without `kill` (a `ProcessProvider` dropped, or a
+/// caller's future dropped mid-call) takes the plugin's own children with it:
+/// `kill_on_drop` reaches only the direct child. Runs before the `Child`
+/// field drops, so the leader is not reaped yet.
+impl Drop for Running {
+    fn drop(&mut self) {
+        kill_group(self.pgid.take());
     }
 }
 

@@ -9,6 +9,10 @@ const ID_MAX_LEN: usize = 32;
 const KEY_MAX_LEN: usize = 32;
 const TEXT_MAX_CHARS: usize = 2048;
 const SECRET_MAX_CHARS: usize = 4096;
+/// The longest value of a Secret field with `multiline`, newlines included.
+pub const MULTILINE_SECRET_MAX_CHARS: usize = 65_536;
+const SOURCES_MAX: usize = 16;
+const HOST_MAX_LEN: usize = 253;
 const LIST_MAX_ITEMS: usize = 500;
 const LIST_ITEM_MAX_CHARS: usize = 2048;
 
@@ -40,8 +44,13 @@ fn value_problem(field: &ConfigField, value: &Value) -> Option<String> {
             let Some(s) = value.as_str() else {
                 return Some("must be a string".to_owned());
             };
-            if s.chars().count() > SECRET_MAX_CHARS {
-                return Some(format!("at most {SECRET_MAX_CHARS} characters"));
+            let max = if field.multiline {
+                MULTILINE_SECRET_MAX_CHARS
+            } else {
+                SECRET_MAX_CHARS
+            };
+            if s.chars().count() > max {
+                return Some(format!("at most {max} characters"));
             }
             if field.required && s.is_empty() {
                 return Some("needs a value".to_owned());
@@ -95,7 +104,9 @@ fn value_problem(field: &ConfigField, value: &Value) -> Option<String> {
 
 /// Id pattern and reserved ids, `name` and `version` non-empty after trimming,
 /// key pattern and uniqueness, `options` only and non-empty on Select, every
-/// `default` valid for its kind, no default on a Secret.
+/// `default` valid for its kind, no default on a Secret, `multiline` only on a
+/// Secret, and `sources` (at most 16 host names of 1-253 chars of
+/// `[a-z0-9.-]`, no leading or trailing dot, no duplicates).
 ///
 /// The `contract` is not checked here: the host compares it with
 /// [`CONTRACT_MAJOR`](crate::CONTRACT_MAJOR) itself.
@@ -141,6 +152,11 @@ pub fn validate_describe(d: &Describe) -> Result<(), String> {
                 "config field {key}: options are only for select fields"
             ));
         }
+        if field.multiline && field.kind != FieldKind::Secret {
+            return Err(format!(
+                "config field {key}: multiline is only for secret fields"
+            ));
+        }
         if let Some(default) = &field.default {
             if field.kind == FieldKind::Secret {
                 return Err(format!(
@@ -152,7 +168,40 @@ pub fn validate_describe(d: &Describe) -> Result<(), String> {
             }
         }
     }
+    if let Some(problem) = sources_problem(&d.sources) {
+        return Err(format!("sources: {problem}"));
+    }
     Ok(())
+}
+
+/// Never quotes an entry: it may be anything a plugin put there.
+fn sources_problem(sources: &[String]) -> Option<String> {
+    if sources.len() > SOURCES_MAX {
+        return Some(format!("at most {SOURCES_MAX} host names"));
+    }
+    let mut seen = HashSet::new();
+    for (i, host) in sources.iter().enumerate() {
+        if !is_valid_host(host) {
+            return Some(format!(
+                "entry {} must be a lowercase host name of 1 to {HOST_MAX_LEN} characters \
+                 of [a-z0-9.-], without a leading or trailing dot",
+                i + 1
+            ));
+        }
+        if !seen.insert(host.as_str()) {
+            return Some(format!("entry {} is a duplicate", i + 1));
+        }
+    }
+    None
+}
+
+fn is_valid_host(host: &str) -> bool {
+    (1..=HOST_MAX_LEN).contains(&host.len())
+        && !host.starts_with('.')
+        && !host.ends_with('.')
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-')
 }
 
 fn is_valid_id(id: &str) -> bool {

@@ -2,7 +2,9 @@
 //!
 //! The host clears the environment, so the overrides come from
 //! `fake-overrides.json` in the working directory:
-//! `{"contract"?: u32, "version"?: string, "config_version"?: u32}`.
+//! `{"contract"?: u32, "version"?: string, "config_version"?: u32,
+//! "sources"?: [string], "file_media"?: string}`. `file_media` is the text
+//! that `media` writes as the file.
 
 use std::io::ErrorKind;
 
@@ -16,6 +18,8 @@ struct Overrides {
     contract: Option<u32>,
     version: Option<String>,
     config_version: Option<u32>,
+    sources: Option<Vec<String>>,
+    file_media: Option<String>,
 }
 
 fn read_overrides() -> Overrides {
@@ -51,6 +55,13 @@ fn main() {
     }
     if let Some(config_version) = overrides.config_version {
         fake = fake.with_schema(config_version, FakeProvider::default_fields());
+    }
+    if let Some(sources) = &overrides.sources {
+        let sources: Vec<&str> = sources.iter().map(String::as_str).collect();
+        fake = fake.with_sources(&sources);
+    }
+    if let Some(file_media) = &overrides.file_media {
+        fake = fake.with_file_media(file_media.as_bytes());
     }
     run(fake.with_exit_on_crash())
 }
