@@ -60,6 +60,33 @@ fn sdk_01_minimal_describe_parses() {
 }
 
 #[test]
+fn icon_is_optional() {
+    assert_eq!(Describe::default().icon, None);
+    let plain = Describe {
+        id: "x".to_owned(),
+        name: "X".to_owned(),
+        version: "1".to_owned(),
+        ..Describe::default()
+    };
+    assert!(
+        serde_json::to_value(&plain)
+            .expect("json")
+            .get("icon")
+            .is_none()
+    );
+
+    let d: Describe = serde_json::from_str(
+        r#"{"id":"x","name":"X","version":"1","contract":1,"icon":"data:image/png;base64,AAAA"}"#,
+    )
+    .expect("parses");
+    assert_eq!(d.icon.as_deref(), Some("data:image/png;base64,AAAA"));
+    assert!(
+        validate_describe(&d).is_ok(),
+        "an icon never makes a describe invalid"
+    );
+}
+
+#[test]
 fn media_has_the_documented_shape() {
     let url = Media::Url {
         url: "https://h/a.mp3".to_owned(),

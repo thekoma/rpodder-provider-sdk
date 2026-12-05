@@ -30,6 +30,13 @@ pub struct Describe {
     /// `m.youtube.com`, `youtu.be`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<String>,
+    /// A square PNG or WebP of at most [`ICON_MAX_BYTES`](crate::ICON_MAX_BYTES)
+    /// as a data URI (`data:image/png;base64,…` or `data:image/webp;base64,…`),
+    /// shown beside the plugin's name. Build it with
+    /// [`icon_data_uri`](crate::icon_data_uri). Hosts ignore an icon that
+    /// [`parse_icon`](crate::parse_icon) refuses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon: Option<String>,
 }
 
 /// Written by hand so that `contract` is [`CONTRACT_MAJOR`](crate::CONTRACT_MAJOR):
@@ -46,6 +53,7 @@ impl Default for Describe {
             config: Vec::new(),
             media: false,
             sources: Vec::new(),
+            icon: None,
         }
     }
 }

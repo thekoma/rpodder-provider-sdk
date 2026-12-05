@@ -126,6 +126,18 @@ impl FakeProvider {
         self
     }
 
+    /// Sets `describe.id`, so a host test can register two fakes.
+    pub fn with_id(mut self, id: &str) -> Self {
+        self.describe.id = id.to_owned();
+        self
+    }
+
+    /// Sets `describe.icon` as given, unchecked.
+    pub fn with_icon(mut self, data_uri: &str) -> Self {
+        self.describe.icon = Some(data_uri.to_owned());
+        self
+    }
+
     /// The base of image and media URLs; default `https://media.test`.
     pub fn with_media_base(mut self, base: &str) -> Self {
         self.media_base = base.trim_end_matches('/').to_owned();

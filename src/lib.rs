@@ -12,6 +12,7 @@
 //! See the README for the protocol and the rules plugins must follow.
 
 mod error;
+mod icon;
 mod protocol;
 mod provider;
 mod serve;
@@ -27,6 +28,7 @@ mod host;
 pub const CONTRACT_MAJOR: u32 = 1;
 
 pub use error::ProviderError;
+pub use icon::{ICON_MAX_BYTES, Icon, icon_data_uri, parse_icon};
 pub use provider::Provider;
 pub use serve::{run, serve_io};
 pub use types::{

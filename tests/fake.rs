@@ -78,6 +78,14 @@ fn builders_change_the_describe() {
     assert_eq!(d.config.len(), 5);
     assert_eq!(d.contract, 2);
     assert_eq!(d.version, "2.0.0");
+
+    let d = FakeProvider::default()
+        .with_id("other")
+        .with_icon("data:image/png;base64,x")
+        .describe();
+    assert_eq!(d.id, "other");
+    assert_eq!(d.icon.as_deref(), Some("data:image/png;base64,x"));
+    assert_eq!(FakeProvider::default().describe().icon, None);
 }
 
 #[tokio::test]

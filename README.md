@@ -16,7 +16,7 @@ A plugin is either compiled into rpodder or an executable file in rpodder's prov
 
 ```toml
 [dependencies]
-rpodder-provider-sdk = { git = "https://github.com/thekoma/rpodder-provider-sdk", tag = "v0.2.0" }
+rpodder-provider-sdk = { git = "https://github.com/thekoma/rpodder-provider-sdk", tag = "v0.3.0" }
 async-trait = "0.1"
 chrono = { version = "0.4", features = ["serde"] }
 ```
@@ -147,6 +147,12 @@ A plugin whose episodes have no public audio URL sets `describe.media = true` an
 
 A plugin that adds podcasts from pages users paste lists the hosts in `describe.sources`: lowercase host names, no scheme, port or path, at most 16, matched exactly, so list every variant (`www.youtube.com`, `youtube.com`, `m.youtube.com`, `youtu.be`). rpodder calls `resolve(config, url)` with the pasted address of such a host; answer the podcast, or `BadRequest` when the address is not one the plugin can add.
 
+### Icon
+
+`describe.icon` is optional: a square PNG or WebP of at most 16 KiB (`ICON_MAX_BYTES`), as a data URI (`data:image/png;base64,…` or `data:image/webp;base64,…`, standard padded base64, no whitespace). rpodder shows it beside the plugin's name and after the titles of its podcasts, in a box of 16 to 32 pixels; 64×64 is a good size. Without it, rpodder draws the first letter of the name.
+
+Build the string with `icon_data_uri("image/png", include_bytes!("../assets/icon.png"))`, and check it in a test with `parse_icon`, which is what rpodder runs: a refused icon is ignored, with a warning in rpodder's log, and the plugin still loads. Draw your own mark; do not ship a third party's logo without the right to.
+
 ### Additive changes within contract 1
 
 The contract stays 1 as long as every change is optional on the wire:
@@ -212,7 +218,7 @@ With the `fake` feature, `FakeProvider` answers fixed data:
 - two podcasts, `p1` (`"Fake <One>"`, every optional field set) and `p2` (`"Fake Two"`);
 - three episodes each, `e3`, `e2`, `e1`, released 2026-01-03, -02 and -01 at 06:00 UTC; `p2/e3` has no media URL.
 
-Its settings steer it: `token` (secret, required); `fail` (`none`, `auth`, `limited`, `bad_request`, `crash` or `hang`) makes `check`, `podcasts`, `episodes` and `media` fail; `fail_podcast` limits `fail` to the `episodes` and `media` of that podcast; `title_suffix` is appended to every episode title. The builders `with_schema`, `with_contract`, `with_version`, `with_media_base` and `with_exit_on_crash` change the rest.
+Its settings steer it: `token` (secret, required); `fail` (`none`, `auth`, `limited`, `bad_request`, `crash` or `hang`) makes `check`, `podcasts`, `episodes` and `media` fail; `fail_podcast` limits `fail` to the `episodes` and `media` of that podcast; `title_suffix` is appended to every episode title. The builders `with_schema`, `with_contract`, `with_id`, `with_version`, `with_icon`, `with_media_base` and `with_exit_on_crash` change the rest.
 
 - `with_sources(&["fake.test"])` declares those sources and answers `resolve`: `https://fake.test/<id>` (one path segment) is podcast `<id>`, titled `Fake <id>`; any other URL is `BadRequest("not a fake page")`. `episodes` of such a podcast is one episode `<id>-e1`, released 2026-01-01 06:00 UTC, without media.
 - `with_file_media(bytes)` sets `describe.media` and answers `media` for every episode without media by writing `bytes` to `dest` (`File`, `audio/mpeg`), or `BadRequest("too large")` when `max_bytes` is smaller.
